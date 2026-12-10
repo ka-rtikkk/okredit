@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
@@ -291,6 +291,26 @@ def list_samples() -> list[SamplePersonaMetadata]:
             )
         )
     return items
+
+
+@app.get("/samples/{sample_name}/csv")
+def download_sample_csv(sample_name: str) -> Response:
+    """Return the requested sample persona CSV from backend/data/ as a downloadable attachment."""
+    key = sample_name.strip().lower().removesuffix(".csv")
+    meta = SAMPLE_PERSONAS.get(key)
+    if meta is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown sample_name '{sample_name}'. Valid options: {list(SAMPLE_PERSONAS.keys())}",
+        )
+    csv_path = DATA_DIR / meta["filename"]
+    if not csv_path.exists():
+        raise HTTPException(status_code=404, detail=f"Sample CSV file missing: {csv_path.name}")
+    return Response(
+        content=csv_path.read_bytes(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{meta["filename"]}"'},
+    )
 
 
 @app.post("/underwrite", response_model=UnderwriteResponse)

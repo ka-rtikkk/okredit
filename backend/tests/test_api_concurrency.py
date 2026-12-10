@@ -38,6 +38,14 @@ def test_health_and_samples_endpoints() -> None:
             "new_worker",
         }
 
+        csv_dl = client.get("/samples/new_worker/csv")
+        assert csv_dl.status_code == 200
+        assert "text/csv" in csv_dl.headers.get("content-type", "")
+        assert 'attachment; filename="new_worker.csv"' in csv_dl.headers.get(
+            "content-disposition", ""
+        )
+        assert "txn_id,timestamp,direction,amount_paise" in csv_dl.text
+
 
 def test_underwrite_sample_persona_csv_upload_and_json_transactions() -> None:
     with TestClient(app) as client:

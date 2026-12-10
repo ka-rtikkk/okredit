@@ -378,13 +378,17 @@ def _recompute_loan_status(cur: DictCursor, loan_id: str) -> str:
 
 def collect_daily_installment(
     loan_id: str,
-    day_number: int,
-    simulated_balance_paise: int,
-    idempotency_key: str,
+    day_number: int | None = None,
+    simulated_balance_paise: int = 0,
+    idempotency_key: str = "",
     *,
     conn: DictConnection | None = None,
 ) -> CollectionReceipt:
-    """Attempt daily micro-repayment collection with row locking, idempotency, and grace transitions."""
+    """Attempt daily micro-repayment collection with row locking, idempotency, and grace transitions.
+
+    When `day_number` is None, atomically selects the next unpaid (`PENDING` or `FAILED_RETRY`)
+    installment while holding the `FOR UPDATE` lock on `loans`.
+    """
     if not idempotency_key or not idempotency_key.strip():
         raise ValueError("idempotency_key is required")
     if simulated_balance_paise < 0:
@@ -406,20 +410,8 @@ def collect_daily_installment(
                 if loan_row is None:
                     raise ValueError(f"Loan {loan_id} not found")
 
-                cur.execute(
-                    """
-                    SELECT id, principal_due_paise, interest_due_paise, status, retry_count
-                    FROM repayment_schedule
-                    WHERE loan_id = %s AND day_number = %s
-                    FOR UPDATE;
-                    """,
-                    (loan_id, day_number),
-                )
-                sched_row = cur.fetchone()
-                if sched_row is None:
-                    raise ValueError(f"Schedule day {day_number} not found for loan {loan_id}")
-
-                # 2. Idempotency check: return existing receipt without mutating state
+                # 2. Idempotency check BEFORE picking next unpaid day so concurrent threads
+                # sharing an idempotency_key always return the original receipt cleanly.
                 cur.execute(
                     """
                     SELECT transaction_group_id, amount_paise
@@ -431,22 +423,105 @@ def collect_daily_installment(
                 existing_ledger = cur.fetchone()
                 if existing_ledger is not None:
                     txn_grp = str(existing_ledger["transaction_group_id"])
-                    principal_due = int(sched_row["principal_due_paise"])
-                    interest_due = int(sched_row["interest_due_paise"])
+                    if day_number is not None:
+                        cur.execute(
+                            """
+                            SELECT day_number, principal_due_paise, interest_due_paise, status, retry_count
+                            FROM repayment_schedule
+                            WHERE loan_id = %s AND day_number = %s;
+                            """,
+                            (loan_id, day_number),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            SELECT day_number, principal_due_paise, interest_due_paise, status, retry_count
+                            FROM repayment_schedule
+                            WHERE loan_id = %s AND status = 'PAID'
+                            ORDER BY day_number DESC
+                            LIMIT 1;
+                            """,
+                            (loan_id,),
+                        )
+                    dup_sched = cur.fetchone()
+                    resolved_day = int(dup_sched["day_number"]) if dup_sched else (day_number or 1)
+                    p_paid = int(dup_sched["principal_due_paise"]) if dup_sched else 0
+                    i_paid = int(dup_sched["interest_due_paise"]) if dup_sched else 0
+                    s_status = str(dup_sched["status"]) if dup_sched else "PAID"
+                    r_count = int(dup_sched["retry_count"]) if dup_sched else 0
                     return CollectionReceipt(
                         loan_id=str(loan_row["id"]),
-                        day_number=day_number,
+                        day_number=resolved_day,
                         idempotency_key=clean_key,
                         outcome="DUPLICATE",
                         loan_status=str(loan_row["status"]),
-                        installment_status=str(sched_row["status"]),
-                        retry_count=int(sched_row["retry_count"]),
+                        installment_status=s_status,
+                        retry_count=r_count,
                         debited_paise=int(existing_ledger["amount_paise"]),
-                        principal_paid_paise=principal_due,
-                        interest_paid_paise=interest_due,
+                        principal_paid_paise=p_paid,
+                        interest_paid_paise=i_paid,
                         transaction_group_id=txn_grp,
                         duplicate=True,
                     )
+
+                # 3. Lock target schedule row (explicit day_number or earliest unpaid day)
+                if day_number is not None:
+                    cur.execute(
+                        """
+                        SELECT id, day_number, principal_due_paise, interest_due_paise, status, retry_count
+                        FROM repayment_schedule
+                        WHERE loan_id = %s AND day_number = %s
+                        FOR UPDATE;
+                        """,
+                        (loan_id, day_number),
+                    )
+                    sched_row = cur.fetchone()
+                    if sched_row is None:
+                        raise ValueError(f"Schedule day {day_number} not found for loan {loan_id}")
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, day_number, principal_due_paise, interest_due_paise, status, retry_count
+                        FROM repayment_schedule
+                        WHERE loan_id = %s AND status IN ('PENDING', 'FAILED_RETRY')
+                        ORDER BY day_number ASC
+                        LIMIT 1
+                        FOR UPDATE;
+                        """,
+                        (loan_id,),
+                    )
+                    sched_row = cur.fetchone()
+                    if sched_row is None:
+                        # All installments are already PAID / WAIVED
+                        cur.execute(
+                            """
+                            SELECT id, day_number, principal_due_paise, interest_due_paise, status, retry_count
+                            FROM repayment_schedule
+                            WHERE loan_id = %s
+                            ORDER BY day_number DESC
+                            LIMIT 1;
+                            """,
+                            (loan_id,),
+                        )
+                        last_row = cur.fetchone()
+                        if last_row is None:
+                            raise ValueError(f"No repayment schedule found for loan {loan_id}")
+                        return CollectionReceipt(
+                            loan_id=str(loan_row["id"]),
+                            day_number=int(last_row["day_number"]),
+                            idempotency_key=clean_key,
+                            outcome="ALREADY_PAID",
+                            loan_status=str(loan_row["status"]),
+                            installment_status=str(last_row["status"]),
+                            retry_count=int(last_row["retry_count"]),
+                            debited_paise=0,
+                            principal_paid_paise=0,
+                            interest_paid_paise=0,
+                            transaction_group_id=None,
+                            duplicate=True,
+                        )
+
+                day_number = int(sched_row["day_number"])
 
                 if str(sched_row["status"]) == "PAID":
                     return CollectionReceipt(

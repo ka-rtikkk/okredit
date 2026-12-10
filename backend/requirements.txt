@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+pydantic
+pandas
+scikit-learn==1.9.1
+lightgbm
+shap
+joblib
+psycopg[binary]
+pg8000
+sqlalchemy
+python-dotenv
+httpx
+pytest

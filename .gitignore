@@ -1,0 +1,12 @@
+# Python virtual environment & bytecode
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment variables & Neon link metadata
+.env
+.env.*
+backend/.env
+.neon

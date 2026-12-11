@@ -2,12 +2,7 @@
 
 **Embedded Cash-Flow Underwriting & Double-Entry Daily Micro-Repayment Ledger for Gig Workers**
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel-0f172a?style=flat-square)](https://your-okredit-app.vercel.app)
-[![API Docs](https://img.shields.io/badge/API_Docs-FastAPI_Swagger-059669?style=flat-square)](https://your-okredit-api.onrender.com/docs)
-
-> **Live Links** *(replace placeholders after deploying to Vercel & Render)*:
-> - **[Live Demo (Vercel Frontend)](https://your-okredit-app.vercel.app)**
-> - **[API Docs (Render FastAPI `/docs`)](https://your-okredit-api.onrender.com/docs)**
+[Live Demo (Vercel Frontend)]https://okredit.vercel.app
 
 ---
 
